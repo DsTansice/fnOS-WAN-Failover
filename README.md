@@ -47,7 +47,7 @@ Linux TCP 探测通过 `SO_BINDTODEVICE` 将 socket 绑定到所选网卡；ICMP
 ```sh
 go test ./...
 go build -o wan-failover .
-./scripts/build-fpk.sh
+sh ./scripts/build-fpk.sh
 ```
 
 开发时可以用 `WAN_FAILOVER_LISTEN=127.0.0.1:18088 ./wan-failover` 限制监听到本机。默认监听 `0.0.0.0:18088`；首次启动会生成随机 Bearer Token 并写入服务日志，配置文件权限为 `0600`。API 不会返回 Token。请勿将管理端口映射到公网，仅允许可信管理网段访问。
