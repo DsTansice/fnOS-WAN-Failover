@@ -43,6 +43,7 @@
       ]
     }
   ],
+  "routing_enabled": false,
   "probe_interval_seconds": 15,
   "failure_threshold": 2,
   "recovery_threshold": 2,

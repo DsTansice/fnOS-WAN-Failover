@@ -58,6 +58,7 @@ type WANConfig struct {
 
 type Config struct {
 	WANs               []WANConfig `json:"wans"`
+	RoutingEnabled     bool        `json:"routing_enabled"`
 	ProbeInterval      int         `json:"probe_interval_seconds"`
 	FailureThreshold   int         `json:"failure_threshold"`
 	RecoveryThreshold  int         `json:"recovery_threshold"`
@@ -176,11 +177,18 @@ func main() {
 		},
 	}
 	app.addLog("info", "多出口守护进程启动")
-	if err := app.ensurePolicyRoutes(); err != nil {
-		app.addLog("error", "策略路由初始化失败: "+err.Error())
+	if cfg.RoutingEnabled {
+		if err := app.ensurePolicyRoutes(); err != nil {
+			app.addLog("error", "策略路由初始化失败: "+err.Error())
+		}
+		app.syncCurrentIPv6Route("服务启动时同步")
+	} else {
+		app.addLog("warn", "只读模式：路由管理未启用；服务不会修改系统路由，请在网页核对线路后明确启用故障转移")
+		if len(cfg.WANs) == 0 {
+			app.addLog("warn", "未发现带网关的 IPv4 默认出口；请在网页手动添加线路")
+		}
 	}
 	app.refreshDefaultRoute()
-	app.syncCurrentIPv6Route("服务启动时同步")
 	go app.monitor()
 	go app.refreshPublicIPs()
 	go func() {
@@ -191,6 +199,7 @@ func main() {
 	mux.HandleFunc("/", app.handleDashboard)
 	mux.HandleFunc("/api/state", app.auth(app.handleState))
 	mux.HandleFunc("/api/config", app.auth(app.handleConfig))
+	mux.HandleFunc("/api/discover", app.auth(app.handleDiscover))
 	mux.HandleFunc("/api/probe", app.auth(app.handleProbe))
 	mux.HandleFunc("/api/switch", app.auth(app.handleSwitch))
 	mux.HandleFunc("/api/test-notify", app.auth(app.handleTestNotify))
@@ -240,6 +249,7 @@ func defaultProbeTargets() []ProbeTarget {
 
 func defaultConfig() Config {
 	return Config{
+		RoutingEnabled: true,
 		WANs: []WANConfig{
 			{
 				Name: "无线中继联通", Interface: "wlp4s0", Gateway: "192.168.1.1",
@@ -264,6 +274,10 @@ func loadConfig(path string) (Config, error) {
 	cfg := defaultConfig()
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
+		cfg, err = discoverInitialConfig()
+		if err != nil {
+			return Config{}, fmt.Errorf("discover initial network configuration: %w", err)
+		}
 		if err := saveConfig(path, cfg); err != nil {
 			return Config{}, err
 		}
@@ -284,6 +298,7 @@ func loadConfig(path string) (Config, error) {
 			return Config{}, fmt.Errorf("decode legacy config %s: %w", path, err)
 		}
 		cfg = migrateLegacyConfig(legacy)
+		cfg.RoutingEnabled = false
 		if err := validateConfig(cfg); err != nil {
 			return Config{}, fmt.Errorf("invalid migrated config in %s: %w", path, err)
 		}
@@ -295,10 +310,87 @@ func loadConfig(path string) (Config, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return Config{}, fmt.Errorf("decode %s: %w", path, err)
 	}
+	_, hasRoutingEnabled := fields["routing_enabled"]
+	if !hasRoutingEnabled {
+		cfg.RoutingEnabled = false
+	}
 	if err := validateConfig(cfg); err != nil {
 		return Config{}, fmt.Errorf("invalid config in %s: %w", path, err)
 	}
+	if !hasRoutingEnabled {
+		if err := saveConfig(path, cfg); err != nil {
+			return Config{}, fmt.Errorf("save read-only routing default: %w", err)
+		}
+	}
 	return cfg, nil
+}
+
+type discoveredDefaultRoute struct {
+	Device  string `json:"dev"`
+	Gateway string `json:"gateway"`
+	Metric  int    `json:"metric"`
+}
+
+func discoverInitialConfig() (Config, error) {
+	wans, err := discoverDefaultWANs()
+	if err != nil {
+		return Config{}, err
+	}
+	cfg := defaultConfig()
+	cfg.RoutingEnabled = false
+	cfg.WANs = wans
+	return cfg, nil
+}
+
+func discoverDefaultWANs() ([]WANConfig, error) {
+	output, err := exec.Command("ip", "-j", "-4", "route", "show", "default").Output()
+	if err != nil {
+		return nil, fmt.Errorf("read current IPv4 default routes: %w", err)
+	}
+	routes, err := parseDefaultRoutes(output)
+	if err != nil {
+		return nil, err
+	}
+	return discoveredWANConfigs(routes), nil
+}
+
+func parseDefaultRoutes(data []byte) ([]discoveredDefaultRoute, error) {
+	var routes []discoveredDefaultRoute
+	if err := json.Unmarshal(data, &routes); err != nil {
+		return nil, fmt.Errorf("parse current IPv4 default routes: %w", err)
+	}
+	sort.SliceStable(routes, func(i, j int) bool {
+		return routes[i].Metric < routes[j].Metric
+	})
+	seen := make(map[string]bool, len(routes))
+	discovered := make([]discoveredDefaultRoute, 0, len(routes))
+	for _, route := range routes {
+		if !interfaceNamePattern.MatchString(route.Device) || net.ParseIP(route.Gateway) == nil || seen[route.Device] {
+			continue
+		}
+		seen[route.Device] = true
+		discovered = append(discovered, route)
+		if len(discovered) == maxWANs {
+			break
+		}
+	}
+	return discovered, nil
+}
+
+func discoveredWANConfigs(routes []discoveredDefaultRoute) []WANConfig {
+	wans := make([]WANConfig, 0, len(routes))
+	for i, route := range routes {
+		name := "发现出口 " + route.Device
+		if i == 0 {
+			name = "当前默认出口 " + route.Device
+		}
+		wans = append(wans, WANConfig{
+			Name: name, Interface: route.Device, Gateway: route.Gateway,
+			Priority: i + 1, Enabled: true, ProbeMode: "both",
+			ProbeProtocol: "tcp", ProbeTargets: defaultProbeTargets(),
+		})
+	}
+	return wans
 }
 
 func migrateLegacyConfig(old legacyConfig) Config {
@@ -369,7 +461,7 @@ func randomToken() (string, error) {
 }
 
 func validateConfig(c Config) error {
-	if len(c.WANs) == 0 || len(c.WANs) > maxWANs {
+	if len(c.WANs) > maxWANs || (c.RoutingEnabled && len(c.WANs) == 0) {
 		return fmt.Errorf("WAN 出口数量须为 1 到 %d", maxWANs)
 	}
 	interfaces := make(map[string]bool, len(c.WANs))
@@ -417,9 +509,9 @@ func validateConfig(c Config) error {
 				return fmt.Errorf("线路 %q 的探测端口无效: %d", wan.Name, target.Port)
 			}
 		}
-		if !hasEnabled {
-			return errors.New("至少需要启用一条 WAN 出口")
-		}
+	}
+	if c.RoutingEnabled && !hasEnabled {
+		return errors.New("启用故障转移时至少需要启用一条 WAN 出口")
 	}
 	if c.ProbeInterval < 3 || c.ProbeInterval > 3600 {
 		return errors.New("探测间隔必须在 3 到 3600 秒之间")
@@ -593,19 +685,63 @@ func (a *App) handleConfig(w http.ResponseWriter, r *http.Request) {
 			a.state.IPv6SyncError = ""
 		}
 		a.mu.Unlock()
-		if incoming.SyncIPv6 {
+		if incoming.RoutingEnabled && incoming.SyncIPv6 {
 			a.syncCurrentIPv6RouteLocked("配置更新时同步")
 		}
-		if err := a.ensurePolicyRoutes(); err != nil {
-			a.addLog("error", "配置已保存，但更新策略路由失败: "+err.Error())
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "配置已保存，但更新策略路由失败: " + err.Error()})
-			return
+		if incoming.RoutingEnabled {
+			if err := a.ensurePolicyRoutes(); err != nil {
+				a.addLog("error", "配置已保存，但更新策略路由失败: "+err.Error())
+				writeJSON(w, http.StatusBadGateway, map[string]string{"error": "配置已保存，但更新策略路由失败: " + err.Error()})
+				return
+			}
 		}
-		a.addLog("info", "多出口配置已保存")
+		if incoming.RoutingEnabled {
+			a.addLog("info", "多出口配置已保存；自动路由管理已启用")
+		} else {
+			a.addLog("info", "配置已保存；只读探测模式保持启用，未修改系统路由")
+		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	default:
 		methodNotAllowed(w)
 	}
+}
+
+func (a *App) handleDiscover(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w)
+		return
+	}
+	a.switchMu.Lock()
+	defer a.switchMu.Unlock()
+
+	wans, err := discoverDefaultWANs()
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "只读发现网络失败: " + err.Error()})
+		return
+	}
+	if len(wans) == 0 {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "未发现带网关的 IPv4 默认出口；现有配置未更改"})
+		return
+	}
+	a.mu.RLock()
+	cfg := a.cfg
+	a.mu.RUnlock()
+	cfg.WANs = wans
+	cfg.RoutingEnabled = false
+	if err := validateConfig(cfg); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "发现结果无法保存: " + err.Error()})
+		return
+	}
+	if err := saveConfig(a.cfgPath, cfg); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "保存发现结果失败: " + err.Error()})
+		return
+	}
+	a.mu.Lock()
+	a.cfg = cfg
+	a.state.WANs = initialWANStatuses(cfg.WANs)
+	a.mu.Unlock()
+	a.addLog("warn", "已只读重新发现 IPv4 默认出口；自动路由管理已关闭，现有系统路由未修改")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "wans": cfg.WANs, "routing_enabled": false})
 }
 
 func (a *App) handleProbe(w http.ResponseWriter, r *http.Request) {
@@ -636,6 +772,7 @@ func (a *App) handleSwitch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.mu.RLock()
+	routingEnabled := a.cfg.RoutingEnabled
 	var selected *WANConfig
 	for i := range a.cfg.WANs {
 		if a.cfg.WANs[i].Interface == req.Interface && a.cfg.WANs[i].Enabled {
@@ -645,6 +782,10 @@ func (a *App) handleSwitch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	a.mu.RUnlock()
+	if !routingEnabled {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "当前为只读探测模式；请先在配置中明确启用故障转移"})
+		return
+	}
 	if selected == nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "目标线路不存在或已禁用"})
 		return
@@ -855,6 +996,10 @@ func (a *App) updateHealth(probes []WANStatus) {
 
 func (a *App) scheduleBestWAN(reason string) {
 	a.mu.RLock()
+	if !a.cfg.RoutingEnabled {
+		a.mu.RUnlock()
+		return
+	}
 	wans := sortedWANs(a.cfg.WANs)
 	statusByInterface := make(map[string]WANStatus, len(a.state.WANs))
 	for _, status := range a.state.WANs {
@@ -900,7 +1045,7 @@ type ipv6SyncResult struct {
 
 func (a *App) syncCurrentIPv6Route(reason string) {
 	a.mu.RLock()
-	enabled := a.cfg.SyncIPv6
+	enabled := a.cfg.RoutingEnabled && a.cfg.SyncIPv6
 	a.mu.RUnlock()
 	if !enabled {
 		return
@@ -912,7 +1057,7 @@ func (a *App) syncCurrentIPv6Route(reason string) {
 
 func (a *App) syncCurrentIPv6RouteLocked(reason string) {
 	a.mu.RLock()
-	if !a.cfg.SyncIPv6 {
+	if !a.cfg.RoutingEnabled || !a.cfg.SyncIPv6 {
 		a.mu.RUnlock()
 		return
 	}
@@ -1023,6 +1168,10 @@ func (a *App) switchWAN(wan WANConfig, reason string) error {
 	a.switchMu.Lock()
 	defer a.switchMu.Unlock()
 	a.mu.RLock()
+	if !a.cfg.RoutingEnabled {
+		a.mu.RUnlock()
+		return errors.New("当前为只读探测模式，未启用路由管理")
+	}
 	var configured *WANConfig
 	for i := range a.cfg.WANs {
 		if a.cfg.WANs[i].Interface == wan.Interface && a.cfg.WANs[i].Enabled {
@@ -1108,6 +1257,9 @@ func (a *App) ensurePolicyRoutes() error {
 	a.mu.RLock()
 	cfg := a.cfg
 	a.mu.RUnlock()
+	if !cfg.RoutingEnabled {
+		return nil
+	}
 	fallback, ok := lowestPriorityFallback(cfg.WANs)
 	if !ok {
 		return errors.New("没有启用的 WAN，无法配置策略路由表 100")

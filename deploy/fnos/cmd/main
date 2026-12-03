@@ -2,8 +2,8 @@
 set -eu
 
 APP_NAME="wan-failover"
-APP_DIR="${TRIM_APPDEST:-/var/apps/${APP_NAME}}"
-PKGVAR="${TRIM_PKGVAR:-/var/packages/${APP_NAME}/var}"
+APP_DIR="${TRIM_APPDEST:-/var/apps/${APP_NAME}/target}"
+PKGVAR="${TRIM_PKGVAR:-/var/apps/${APP_NAME}/var}"
 BIN="${APP_DIR}/bin/${APP_NAME}"
 PIDFILE="${PKGVAR}/app.pid"
 LOGFILE="${PKGVAR}/app.log"

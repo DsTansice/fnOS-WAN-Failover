@@ -33,6 +33,103 @@ func TestValidateConfigDefaultsAndMultipleWANs(t *testing.T) {
 	}
 }
 
+func TestFirstRunConfigDiscoversDefaultRoutesWithoutEnablingRouting(t *testing.T) {
+	raw := `[
+		{"dev":"backup0","gateway":"10.0.0.1","metric":200},
+		{"dev":"primary0","gateway":"192.168.1.1","metric":10},
+		{"dev":"primary0","gateway":"192.168.1.2","metric":30},
+		{"dev":"invalid;name","gateway":"192.168.2.1","metric":5}
+	]`
+	routes, err := parseDefaultRoutes([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := defaultConfig()
+	cfg.RoutingEnabled = false
+	cfg.WANs = discoveredWANConfigs(routes)
+	if cfg.RoutingEnabled {
+		t.Fatal("first-run discovery must not enable route management")
+	}
+	if len(cfg.WANs) != 2 || cfg.WANs[0].Interface != "primary0" || cfg.WANs[1].Interface != "backup0" {
+		t.Fatalf("unexpected discovered WANs: %+v", cfg.WANs)
+	}
+	if cfg.WANs[0].Name != "当前默认出口 primary0" || cfg.WANs[1].Priority != 2 {
+		t.Fatalf("discovered WAN labels or priorities are incorrect: %+v", cfg.WANs)
+	}
+	if err := validateConfig(cfg); err != nil {
+		t.Fatalf("unconfirmed discovery config should be valid: %v", err)
+	}
+}
+
+func TestEmptyDiscoveredConfigIsValidOnlyInReadOnlyMode(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.WANs = nil
+	cfg.RoutingEnabled = false
+	if err := validateConfig(cfg); err != nil {
+		t.Fatalf("empty read-only discovery should allow manual setup: %v", err)
+	}
+	cfg.RoutingEnabled = true
+	if err := validateConfig(cfg); err == nil {
+		t.Fatal("route management must require at least one configured WAN")
+	}
+}
+
+func TestConfigWithoutRoutingFlagDefaultsToReadOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	data, err := json.Marshal(defaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatal(err)
+	}
+	delete(fields, "routing_enabled")
+	data, err = json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RoutingEnabled {
+		t.Fatal("configs without routing_enabled must default to read-only mode")
+	}
+}
+
+func TestReadOnlyModeBlocksRouteChanges(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.RoutingEnabled = false
+	app := &App{
+		cfg: cfg,
+		state: State{
+			DefaultDevice: cfg.WANs[1].Interface,
+			DefaultVia:    cfg.WANs[1].Gateway,
+			WANs: []WANStatus{
+				{Interface: cfg.WANs[0].Interface, Healthy: true},
+			},
+		},
+	}
+	app.scheduleBestWAN("test")
+	if app.state.DefaultDevice != cfg.WANs[1].Interface || len(app.state.Logs) != 0 {
+		t.Fatalf("read-only scheduling changed route state or logged a switch: %+v", app.state)
+	}
+	if err := app.ensurePolicyRoutes(); err != nil {
+		t.Fatalf("read-only mode should skip policy route changes: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/switch", strings.NewReader(`{"interface":"wlp4s0"}`))
+	response := httptest.NewRecorder()
+	app.handleSwitch(response, req)
+	if response.Code != http.StatusConflict {
+		t.Fatalf("manual route switch should be rejected in read-only mode, got %d", response.Code)
+	}
+}
+
 func TestIPv6DefaultGatewayForInterface(t *testing.T) {
 	routes := `default via fe80::1 dev wlp4s0 proto ra metric 10 pref medium
 default via fe80::be24:11ff:fe6f:8417 dev enp6s18 proto ra metric 100 pref medium
@@ -148,8 +245,8 @@ func TestLoadConfigMigratesLegacyDualWANJSON(t *testing.T) {
 	}
 	if cfg.WANs[0].ProbeTargets[0] != (ProbeTarget{Host: "1.1.1.1", Port: 53}) ||
 		cfg.WANs[0].ProbeMode != "internet" || cfg.WANs[0].ProbeProtocol != "icmp" ||
-		cfg.AuthToken != "legacy-token" {
-		t.Fatalf("legacy settings were not preserved: %+v", cfg)
+		cfg.AuthToken != "legacy-token" || cfg.RoutingEnabled {
+		t.Fatalf("legacy settings were not safely migrated: %+v", cfg)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
