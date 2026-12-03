@@ -28,7 +28,6 @@ jobs:
       - name: Build fnOS packages
         env:
           VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('1.0.{0}', github.run_number) }}
-          REQUIRE_SIGNING: ${{ startsWith(github.ref, 'refs/tags/v') }}
           FNOS_DEV_KEY: ${{ secrets.FNOS_DEV_KEY }}
           FNOS_DEV_CERT: ${{ secrets.FNOS_DEV_CERT }}
         run: sh ./scripts/build-fpk.sh
