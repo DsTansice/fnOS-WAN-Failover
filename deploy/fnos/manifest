@@ -1,0 +1,11 @@
+appname = wan-failover
+version = 1.0.0
+display_name = 双网智能切换
+desc = 飞牛OS多WAN优先级故障转移与企业微信/飞书告警工具
+arch = x86_64
+source = thirdparty
+maintainer = DsTansice
+homepage = https://github.com/DsTansice/fnOS-WAN-Failover
+desktop_uidir = ui
+desktop_applaunchname = wan-failover.Application
+service_port = 18088

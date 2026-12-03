@@ -1,0 +1,57 @@
+{
+  "wans": [
+    {
+      "name": "无线中继联通",
+      "interface": "wlp4s0",
+      "gateway": "192.168.1.1",
+      "priority": 1,
+      "enabled": true,
+      "probe_mode": "both",
+      "probe_protocol": "tcp",
+      "probe_targets": [
+        {"host": "223.5.5.5", "port": 53},
+        {"host": "119.29.29.29", "port": 53},
+        {"host": "114.114.114.114", "port": 53}
+      ]
+    },
+    {
+      "name": "主宽带电信",
+      "interface": "enp6s18",
+      "gateway": "10.8.8.1",
+      "priority": 2,
+      "enabled": true,
+      "probe_mode": "both",
+      "probe_protocol": "tcp",
+      "probe_targets": [
+        {"host": "223.5.5.5", "port": 53},
+        {"host": "119.29.29.29", "port": 53},
+        {"host": "114.114.114.114", "port": 53}
+      ]
+    },
+    {
+      "name": "手机热点备份",
+      "interface": "usb0",
+      "gateway": "192.168.43.1",
+      "priority": 3,
+      "enabled": false,
+      "probe_mode": "internet",
+      "probe_protocol": "tcp",
+      "probe_targets": [
+        {"host": "223.5.5.5", "port": 53},
+        {"host": "119.29.29.29", "port": 53},
+        {"host": "114.114.114.114", "port": 53}
+      ]
+    }
+  ],
+  "probe_interval_seconds": 15,
+  "failure_threshold": 2,
+  "recovery_threshold": 2,
+  "sync_ipv6": false,
+  "policy_ports": [41641],
+  "policy_destinations": [],
+  "wecom_enabled": false,
+  "wecom_webhook": "",
+  "feishu_enabled": false,
+  "feishu_webhook": "",
+  "feishu_secret": ""
+}
