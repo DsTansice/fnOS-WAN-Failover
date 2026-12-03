@@ -54,7 +54,7 @@ sh ./scripts/build-fpk.sh
 
 `scripts/build-fpk.sh` 使用 `CGO_ENABLED=0` 分别交叉构建 Linux amd64 和 arm64，并通过官方 `fnpack 1.3.3` 生成标准 FPK（包括 `platform=x86/arm`、`app.tgz` 和校验信息）。脚本会按当前构建机平台下载 fnpack 并验证 SHA-256；也可通过 `FNPACK_BIN` 指定已安装的官方工具。未提供开发者签名证书时，构建产物会标记为 `-unsigned.fpk`，仅供调试，fnOS 可能拒绝安装。
 
-GitHub Actions 在 `main` push、`v*` 标签和手动触发时运行测试并构建两种架构。main 分支和手动构建使用 `1.0.<run_number>`；Release 标签（例如 `v1.0.2`）会去掉 `v`，并将 `1.0.2` 写入包内版本。只有推送 `v*` 标签时才创建 Release。为避免发布无法安装的未签名包，tag Release 构建要求在仓库 Actions secrets 中配置 `FNOS_DEV_KEY` 和 `FNOS_DEV_CERT`（PEM 内容，分别对应开发者私钥和证书）；在 GitHub 仓库 `Settings → Secrets and variables → Actions` 中添加。main 分支无证书时只生成标记为 unsigned 的调试 Artifact。
+GitHub Actions 在 `main` push、`v*` 标签和手动触发时运行测试并构建两种架构。main 分支和手动构建使用 `1.0.<run_number>`；Release 标签（例如 `v1.0.2`）会去掉 `v`，并将 `1.0.2` 写入包内版本。只有推送 `v*` 标签时才创建 Release。配置了 `FNOS_DEV_KEY` 和 `FNOS_DEV_CERT`（PEM 内容，分别对应开发者私钥和证书）时，每个架构同时生成签名版和 `-unsigned.fpk` 调试版；未配置时只生成 unsigned 版。可在 GitHub 仓库 `Settings → Secrets and variables → Actions` 中添加 secrets。unsigned 包可能被 fnOS 拒绝安装，正式使用应优先使用签名版。
 
 ## 飞牛 OS 安装教程
 

@@ -89,9 +89,6 @@ if [ -n "$FNOS_DEV_KEY" ] && [ -n "$FNOS_DEV_CERT" ]; then
 elif [ -n "$FNOS_DEV_KEY" ] || [ -n "$FNOS_DEV_CERT" ]; then
     echo "Both FNOS_DEV_KEY and FNOS_DEV_CERT must be provided to sign packages." >&2
     exit 1
-elif [ "${REQUIRE_SIGNING:-false}" = "true" ]; then
-    echo "Signed release packages require FNOS_DEV_KEY and FNOS_DEV_CERT." >&2
-    exit 1
 fi
 
 case "$VERSION" in
@@ -130,19 +127,26 @@ for target in "amd64:x86" "arm64:arm"; do
     chmod 0755 "$STAGE/app/bin/wan-failover"
 
     rm -f "$OUT_DIR/wan-failover.fpk"
-    if [ "$SIGNED" = "true" ]; then
-        (cd "$OUT_DIR" && "$FNPACK" build --directory "$STAGE" --key "$KEY_FILE" --cert "$CERT_FILE")
-        output="$OUT_DIR/wan-failover-${goarch}.fpk"
-    else
-        (cd "$OUT_DIR" && "$FNPACK" build --nosign --directory "$STAGE")
-        output="$OUT_DIR/wan-failover-${goarch}-unsigned.fpk"
-    fi
+    (cd "$OUT_DIR" && "$FNPACK" build --nosign --directory "$STAGE")
     if [ ! -f "$OUT_DIR/wan-failover.fpk" ]; then
-        echo "fnpack did not create the expected package." >&2
+        echo "fnpack did not create the expected unsigned package." >&2
         exit 1
     fi
-    mv "$OUT_DIR/wan-failover.fpk" "$output"
-    echo "Created $output (version $VERSION, platform $platform)"
+    unsigned_output="$OUT_DIR/wan-failover-${goarch}-unsigned.fpk"
+    mv "$OUT_DIR/wan-failover.fpk" "$unsigned_output"
+    echo "Created $unsigned_output (version $VERSION, platform $platform)"
+
+    if [ "$SIGNED" = "true" ]; then
+        (cd "$OUT_DIR" && "$FNPACK" build --directory "$STAGE" --key "$KEY_FILE" --cert "$CERT_FILE")
+        if [ ! -f "$OUT_DIR/wan-failover.fpk" ]; then
+            echo "fnpack did not create the expected signed package." >&2
+            exit 1
+        fi
+        output="$OUT_DIR/wan-failover-${goarch}.fpk"
+        mv "$OUT_DIR/wan-failover.fpk" "$output"
+        echo "Created $output (version $VERSION, platform $platform)"
+    fi
+
     rm -rf "$STAGE"
     STAGE=""
 done
