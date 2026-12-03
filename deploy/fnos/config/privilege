@@ -1,10 +1,5 @@
 {
-  "run_as": "root",
-  "permissions": [
-    "network.route",
-    "network.rule",
-    "network.interface.read",
-    "process.manage",
-    "filesystem.package_data"
-  ]
+  "defaults": {
+    "run-as": "root"
+  }
 }

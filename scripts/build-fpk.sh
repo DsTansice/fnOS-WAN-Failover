@@ -5,30 +5,144 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 OUT_DIR="${OUT_DIR:-$ROOT/dist}"
 VERSION="${VERSION:-1.0.0}"
 GO_BIN="${GO_BIN:-go}"
+FNPACK_VERSION=1.3.3
+STAGE=""
+umask 077
+TOOL_DIR=$(mktemp -d "${TMPDIR:-/tmp}/wan-failover-fnpack.XXXXXX")
+
+cleanup() {
+    if [ -n "$STAGE" ]; then
+        rm -rf "$STAGE"
+    fi
+    rm -rf "$TOOL_DIR"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
 mkdir -p "$OUT_DIR"
+OUT_DIR=$(CDPATH= cd -- "$OUT_DIR" && pwd)
 
 if ! command -v "$GO_BIN" >/dev/null 2>&1; then
     echo "Go is required to build the service binary (Go 1.22+)." >&2
     exit 1
 fi
 
-python3 "$ROOT/scripts/generate-icons.py" "$ROOT/deploy/fnos"
+sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | awk '{print $1}'
+    else
+        echo "sha256sum or shasum is required to verify fnpack." >&2
+        return 1
+    fi
+}
 
-for target in "amd64:x86_64" "arm64:arm64"; do
+FNPACK="${FNPACK_BIN:-}"
+if [ -z "$FNPACK" ]; then
+    FNPACK=$(command -v fnpack || true)
+fi
+if [ -z "$FNPACK" ]; then
+    case "$(uname -s):$(uname -m)" in
+        Linux:x86_64)
+            FNPACK_ASSET=linux-amd64
+            FNPACK_SHA256=1464d6aa9b995ebecb263c5ec60f0f4a7cbf45e0ce887836755fd65abd647d1e
+            ;;
+        Linux:aarch64|Linux:arm64)
+            FNPACK_ASSET=linux-arm
+            FNPACK_SHA256=213c05a3df07ff881110d9f227926cd2d19601fc4f621815e673bd9ec0ff9373
+            ;;
+        Darwin:arm64)
+            FNPACK_ASSET=darwin-arm64
+            FNPACK_SHA256=2f933c55ec1bdd1f18aa175ce916cb571ae021f18a6d137edfdd7e8333877648
+            ;;
+        *)
+            echo "fnpack is not installed for this host. Install fnpack $FNPACK_VERSION or set FNPACK_BIN." >&2
+            exit 1
+            ;;
+    esac
+    FNPACK="$TOOL_DIR/fnpack"
+    curl -fsSL --retry 3 "https://static2.fnnas.com/fnpack/fnpack-${FNPACK_VERSION}-${FNPACK_ASSET}" -o "$FNPACK"
+    actual_sha256=$(sha256_file "$FNPACK")
+    if [ "$actual_sha256" != "$FNPACK_SHA256" ]; then
+        echo "fnpack checksum verification failed: $actual_sha256" >&2
+        exit 1
+    fi
+    chmod 0755 "$FNPACK"
+fi
+if [ ! -x "$FNPACK" ]; then
+    echo "fnpack is not executable: $FNPACK" >&2
+    exit 1
+fi
+"$FNPACK" --help >/dev/null
+
+FNOS_DEV_KEY="${FNOS_DEV_KEY:-}"
+FNOS_DEV_CERT="${FNOS_DEV_CERT:-}"
+SIGNED=false
+if [ -n "$FNOS_DEV_KEY" ] && [ -n "$FNOS_DEV_CERT" ]; then
+    SIGNED=true
+    KEY_FILE="$TOOL_DIR/developer.key"
+    CERT_FILE="$TOOL_DIR/developer.crt"
+    printf '%s\n' "$FNOS_DEV_KEY" >"$KEY_FILE"
+    printf '%s\n' "$FNOS_DEV_CERT" >"$CERT_FILE"
+    chmod 0600 "$KEY_FILE" "$CERT_FILE"
+elif [ -n "$FNOS_DEV_KEY" ] || [ -n "$FNOS_DEV_CERT" ]; then
+    echo "Both FNOS_DEV_KEY and FNOS_DEV_CERT must be provided to sign packages." >&2
+    exit 1
+elif [ "${REQUIRE_SIGNING:-false}" = "true" ]; then
+    echo "Signed release packages require FNOS_DEV_KEY and FNOS_DEV_CERT." >&2
+    exit 1
+fi
+
+case "$VERSION" in
+    v*) VERSION=${VERSION#v} ;;
+esac
+case "$VERSION" in
+    ""|*[!0-9A-Za-z.+-]*)
+        echo "Invalid package version: $VERSION" >&2
+        exit 1
+        ;;
+esac
+
+python3 "$ROOT/scripts/generate-icons.py" "$ROOT/deploy/fnos"
+rm -f \
+    "$OUT_DIR/wan-failover-amd64.fpk" \
+    "$OUT_DIR/wan-failover-arm64.fpk" \
+    "$OUT_DIR/wan-failover-amd64-unsigned.fpk" \
+    "$OUT_DIR/wan-failover-arm64-unsigned.fpk"
+
+for target in "amd64:x86" "arm64:arm"; do
     goarch=${target%%:*}
-    pkgarch=${target#*:}
-    stage=$(mktemp -d "${TMPDIR:-/tmp}/wan-failover-${goarch}.XXXXXX")
-    trap 'rm -rf "$stage"' EXIT HUP INT TERM
-    mkdir -p "$stage/bin"
-    cp -R "$ROOT/deploy/fnos/." "$stage/"
-    sed "s/^arch = .*/arch = ${pkgarch}/; s/^version = .*/version = ${VERSION}/" "$ROOT/deploy/fnos/manifest" >"$stage/manifest"
-    chmod 0755 "$stage/cmd/main"
-    (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$goarch" "$GO_BIN" build -trimpath -ldflags="-s -w" -o "$stage/bin/wan-failover" .)
-    chmod 0755 "$stage/bin/wan-failover"
-    output="$OUT_DIR/wan-failover-${goarch}.fpk"
-    rm -f "$output"
-    tar -czf "$output" -C "$stage" manifest config cmd app bin ICON.PNG ICON_256.PNG
-    echo "Created $output"
-    rm -rf "$stage"
-    trap - EXIT HUP INT TERM
+    platform=${target#*:}
+    STAGE=$(mktemp -d "${TMPDIR:-/tmp}/wan-failover-${goarch}.XXXXXX")
+    cp -R "$ROOT/deploy/fnos/." "$STAGE/"
+    mkdir -p "$STAGE/app/bin" "$STAGE/wizard"
+    sed "s/^version=.*/version=${VERSION}/; s/^platform=.*/platform=${platform}/" \
+        "$ROOT/deploy/fnos/manifest" >"$STAGE/manifest"
+    for script in "$STAGE"/cmd/*; do
+        chmod 0755 "$script"
+    done
+    (
+        cd "$ROOT"
+        CGO_ENABLED=0 GOOS=linux GOARCH="$goarch" "$GO_BIN" build -trimpath -ldflags="-s -w" \
+            -o "$STAGE/app/bin/wan-failover" .
+    )
+    chmod 0755 "$STAGE/app/bin/wan-failover"
+
+    rm -f "$OUT_DIR/wan-failover.fpk"
+    if [ "$SIGNED" = "true" ]; then
+        (cd "$OUT_DIR" && "$FNPACK" build --directory "$STAGE" --key "$KEY_FILE" --cert "$CERT_FILE")
+        output="$OUT_DIR/wan-failover-${goarch}.fpk"
+    else
+        (cd "$OUT_DIR" && "$FNPACK" build --nosign --directory "$STAGE")
+        output="$OUT_DIR/wan-failover-${goarch}-unsigned.fpk"
+    fi
+    if [ ! -f "$OUT_DIR/wan-failover.fpk" ]; then
+        echo "fnpack did not create the expected package." >&2
+        exit 1
+    fi
+    mv "$OUT_DIR/wan-failover.fpk" "$output"
+    echo "Created $output (version $VERSION, platform $platform)"
+    rm -rf "$STAGE"
+    STAGE=""
 done

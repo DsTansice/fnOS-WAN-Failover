@@ -101,6 +101,10 @@ def main():
     large = render(256)
     write_png(os.path.join(out, "ICON_256.PNG"), large)
     write_png(os.path.join(out, "ICON.PNG"), resize(large, 64))
+    ui_images = os.path.join(out, "app", "ui", "images")
+    os.makedirs(ui_images, exist_ok=True)
+    write_png(os.path.join(ui_images, "icon_256.png"), large)
+    write_png(os.path.join(ui_images, "icon_64.png"), resize(large, 64))
 
 
 if __name__ == "__main__":

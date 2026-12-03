@@ -52,14 +52,14 @@ sh ./scripts/build-fpk.sh
 
 开发时可以用 `WAN_FAILOVER_LISTEN=127.0.0.1:18088 ./wan-failover` 限制监听到本机。默认监听 `0.0.0.0:18088`；首次启动会生成随机 Bearer Token 并写入服务日志，配置文件权限为 `0600`。API 不会返回 Token。请勿将管理端口映射到公网，仅允许可信管理网段访问。
 
-`scripts/build-fpk.sh` 使用 `CGO_ENABLED=0` 分别交叉构建 Linux amd64 和 arm64，并生成 `dist/wan-failover-amd64.fpk`、`dist/wan-failover-arm64.fpk`。构建脚本使用 gzip-tar 封装，不依赖易变的 `fnpack` 下载地址。不同 fnOS 版本如要求官方 `fnpack` 特有元数据，应按该版本官方规范替换封装步骤；二进制与 staged 文件结构可复用。
+`scripts/build-fpk.sh` 使用 `CGO_ENABLED=0` 分别交叉构建 Linux amd64 和 arm64，并通过官方 `fnpack 1.3.3` 生成标准 FPK（包括 `platform=x86/arm`、`app.tgz` 和校验信息）。脚本会按当前构建机平台下载 fnpack 并验证 SHA-256；也可通过 `FNPACK_BIN` 指定已安装的官方工具。未提供开发者签名证书时，构建产物会标记为 `-unsigned.fpk`，仅供调试，fnOS 可能拒绝安装。
 
-GitHub Actions 在 `main` push、`v*` 标签和手动触发时运行测试并构建两种架构。每次新的工作流运行会用 GitHub `run_number` 生成 FPK 版本 `1.0.<run_number>`；重新运行同一个 workflow run 会保留原编号。所有运行都会上传 Actions Artifact；只有推送 `v*` 标签时才创建 Release，Release 名称/标签仍由你创建的 Git 标签决定，包内版本号则使用该次运行号。
+GitHub Actions 在 `main` push、`v*` 标签和手动触发时运行测试并构建两种架构。main 分支和手动构建使用 `1.0.<run_number>`；Release 标签（例如 `v1.0.2`）会去掉 `v`，并将 `1.0.2` 写入包内版本。只有推送 `v*` 标签时才创建 Release。为避免发布无法安装的未签名包，tag Release 构建要求在仓库 Actions secrets 中配置 `FNOS_DEV_KEY` 和 `FNOS_DEV_CERT`（PEM 内容，分别对应开发者私钥和证书）；在 GitHub 仓库 `Settings → Secrets and variables → Actions` 中添加。main 分支无证书时只生成标记为 unsigned 的调试 Artifact。
 
 ## 飞牛 OS 安装教程
 
 1. 从项目主页的 Releases 下载适配架构的包：x86_64 使用 `wan-failover-amd64.fpk`，ARM64 使用 `wan-failover-arm64.fpk`。
-2. 在飞牛应用中心打开本地/手动安装入口，选择下载的 `.fpk` 并确认安装。若当前系统版本不支持直接导入该归档，请使用对应版本官方第三方应用开发/手动安装流程或官方 `fnpack` 重新封装；本项目的脚本提供可移植 tar 回退封装。
+2. 在飞牛应用中心打开本地/手动安装入口，选择 Release 中的已签名 `.fpk` 并确认安装。不要安装 Actions 中标记为 `unsigned` 的调试包；未签名包可能被 fnOS 拒绝。
 3. 安装并启动后，先从服务日志取得 `Initial API token`。访问 `http://<NAS地址>:18088`，粘贴 Token 后进入管理页面。
 4. 在 WAN 配置卡片中按实际网络编辑接口、网关、优先级、探测模式和目标。可以添加多条线路；按上下箭头重新排序会同步调整优先级。确认至少一条线路启用，并先手动探测。
 5. 确认状态正确后再验证切换。管理页面可手动切至指定启用线路；建议在本地控制台或可带外访问的环境进行。

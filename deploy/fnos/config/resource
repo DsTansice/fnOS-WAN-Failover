@@ -1,7 +1,1 @@
-{
-  "data_dir": "${TRIM_PKGVAR}",
-  "log_file": "${TRIM_PKGVAR}/app.log",
-  "pid_file": "${TRIM_PKGVAR}/app.pid",
-  "service_manager": "process",
-  "capabilities": ["CAP_NET_ADMIN", "CAP_NET_RAW"]
-}
+{}
